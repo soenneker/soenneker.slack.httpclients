@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Threading;
@@ -21,7 +22,7 @@ public sealed class SlackOpenApiHttpClient : ISlackOpenApiHttpClient
     private readonly string _baseUrl;
     private readonly string _authHeaderName;
     private readonly string _authHeaderValueTemplate;
-    private volatile ClientLookup? _lastLookup;
+    private readonly ConditionalWeakTable<string, ClientLookup> _lookups = new();
     private readonly ConcurrentDictionary<string, byte> _clientIds = new();
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
 
@@ -51,14 +52,13 @@ public sealed class SlackOpenApiHttpClient : ISlackOpenApiHttpClient
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
 
-        ClientLookup? lookup = _lastLookup;
-        if (lookup is null || !string.Equals(lookup.BaseUrl, baseUrl, StringComparison.Ordinal) ||
-            !lookup.Key.TryGetTarget(out string? previous) || !ReferenceEquals(previous, apiKey))
+        if (!_lookups.TryGetValue(apiKey, out ClientLookup? lookup) || !string.Equals(lookup.BaseUrl, baseUrl, StringComparison.Ordinal))
         {
             var baseUri = new Uri(baseUrl, UriKind.Absolute);
             string id = GetClientId(apiKey, baseUri);
             _clientIds.TryAdd(id, 0);
-            _lastLookup = lookup = new ClientLookup(new WeakReference<string>(apiKey), baseUrl, baseUri, id);
+            lookup = new ClientLookup(baseUrl, baseUri, id);
+            _lookups.AddOrUpdate(apiKey, lookup);
         }
 
         return _httpClientCache.Get(lookup.Id,
@@ -79,7 +79,7 @@ public sealed class SlackOpenApiHttpClient : ISlackOpenApiHttpClient
 
     private string GetClientId(string apiKey, Uri baseUri)
     {
-        string value = string.Concat(apiKey, "\0", baseUri, "\0", _authHeaderName, "\0", _authHeaderValueTemplate);
+        string value = $"{apiKey}\0{baseUri}\0{_authHeaderName}\0{_authHeaderValueTemplate}";
 
         return $"{nameof(SlackOpenApiHttpClient)}:{_instanceId}:{XxHash3Util.Hash(value)}";
     }
